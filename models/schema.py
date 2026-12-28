@@ -73,6 +73,15 @@ class Participant(BaseModel):
             "Droid: off/low/medium/high. Overrides the adapter default."
         ),
     )
+    role: Optional[str] = Field(
+        default=None,
+        max_length=1000,
+        description=(
+            "Optional role or stance for this participant only, e.g. "
+            "'Argue for tabs.' Added to this participant's prompt in every round; "
+            "other participants do not see it."
+        ),
+    )
 
 
 class DeliberateRequest(BaseModel):

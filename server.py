@@ -203,6 +203,14 @@ def _build_participant_variants() -> list[dict]:
                 "description": "Adapter to use (CLI tools or HTTP services)",
             },
             "model": model_schema,
+            "role": {
+                "type": ["string", "null"],
+                "maxLength": 1000,
+                "description": (
+                    "Optional role or stance for this participant only, e.g. "
+                    "'Argue for tabs.' Other participants do not see it."
+                ),
+            },
         }
 
         # Add reasoning_effort for adapters that support it
