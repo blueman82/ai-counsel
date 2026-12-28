@@ -360,9 +360,10 @@ The following files are available in the working directory:
         async def invoke_participant(participant: Participant) -> tuple[Participant, str]:
             """Invoke a single participant's adapter and return the response."""
             reasoning_info = f", reasoning_effort={participant.reasoning_effort}" if participant.reasoning_effort else ""
+            participant_prompt = self._apply_participant_role(enhanced_prompt, participant)
             logger.info(
                 f"Round {round_num}: Invoking {participant.model}@{participant.cli} "
-                f"with prompt_length={len(enhanced_prompt)} chars, "
+                f"with prompt_length={len(participant_prompt)} chars, "
                 f"context_length={len(context) if context else 0} chars, "
                 f"working_directory={working_directory}{reasoning_info}"
             )
@@ -370,7 +371,7 @@ The following files are available in the working directory:
             try:
                 actual_model, response_text = await self._invoke_with_fallback(
                     participant,
-                    prompt=enhanced_prompt,
+                    prompt=participant_prompt,
                     context=context,
                     is_deliberation=True,
                     working_directory=working_directory,
@@ -987,6 +988,29 @@ Where:
 Example:
 VOTE: {"option": "Option A", "confidence": 0.9, "rationale": "Lower risk and better architectural fit"}
 """.strip()
+
+    @staticmethod
+    def _apply_participant_role(prompt: str, participant: Participant) -> str:
+        """
+        Add a participant's assigned role, if any, to its own prompt.
+
+        Args:
+            prompt: The shared round prompt
+            participant: The participant being invoked
+
+        Returns:
+            The prompt with an "Your Assigned Role" section appended, or the
+            prompt unchanged when the participant has no role
+        """
+        role = (participant.role or "").strip()
+        if not role:
+            return prompt
+        return (
+            f"{prompt}\n\n## Your Assigned Role\n\n"
+            "This instruction applies to you only; the other participants have not seen it.\n"
+            f"{role}\n"
+            "Follow this role in every round, including in your vote."
+        )
 
     def _enhance_prompt_with_voting(self, prompt: str) -> str:
         """
