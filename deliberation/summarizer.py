@@ -1,10 +1,10 @@
 """AI-powered summary generation for deliberations."""
 import logging
-from typing import Dict, List, Union
+from typing import Dict, List, Optional, Union
 
 from adapters.base import BaseCLIAdapter
 from adapters.base_http import BaseHTTPAdapter
-from models.schema import RoundResponse, Summary
+from models.schema import RoundResponse, Summary, VotingResult
 from deliberation.costs import invoke_with_usage
 
 logger = logging.getLogger(__name__)
@@ -33,7 +33,10 @@ class DeliberationSummarizer:
         self.model = model
 
     async def generate_summary(
-        self, question: str, responses: List[RoundResponse]
+        self,
+        question: str,
+        responses: List[RoundResponse],
+        voting_result: Optional[VotingResult] = None,
     ) -> Summary:
         """
         Generate summary from deliberation responses.
@@ -41,6 +44,9 @@ class DeliberationSummarizer:
         Args:
             question: Original deliberation question
             responses: All responses from all rounds
+            voting_result: Aggregated structured votes, if any. When given, the
+                final-round votes are passed to the summarizer as the
+                authoritative outcome so the consensus statement matches them.
 
         Returns:
             Summary object with consensus, agreements, disagreements, and recommendation
@@ -49,7 +55,8 @@ class DeliberationSummarizer:
         debate_text = self._format_debate(question, responses)
 
         # Create summarization prompt
-        prompt = self._create_summary_prompt(debate_text)
+        vote_text = self._format_vote_outcome(voting_result)
+        prompt = self._create_summary_prompt(debate_text, vote_text)
 
         # Let exceptions propagate for fallback chain in engine
         summary_text = await invoke_with_usage(self.adapter,
@@ -86,25 +93,96 @@ class DeliberationSummarizer:
 
         return "\n".join(lines)
 
-    def _create_summary_prompt(self, debate_text: str) -> str:
+    def _format_vote_outcome(self, voting_result: Optional[VotingResult]) -> str:
+        """
+        Describe the structured vote outcome, centred on each participant's
+        final vote, for inclusion in the summary prompt.
+
+        Args:
+            voting_result: Aggregated votes, or None when no votes were cast
+
+        Returns:
+            Formatted vote outcome, or an empty string when there are no votes
+        """
+        if not voting_result or not voting_result.votes_by_round:
+            return ""
+
+        # Each participant's latest vote is their final position
+        final_votes: Dict[str, str] = {}
+        latest_round: Dict[str, int] = {}
+        for rv in voting_result.votes_by_round:
+            if rv.round >= latest_round.get(rv.participant, 0):
+                latest_round[rv.participant] = rv.round
+                final_votes[rv.participant] = rv.vote.option
+
+        lines = ["Final vote of each participant:"]
+        for participant, option in final_votes.items():
+            lines.append(f"- {participant}: {option} (round {latest_round[participant]})")
+
+        cast_options = [
+            option for option in final_votes.values()
+            if option.strip().upper() != "ABSTAIN"
+        ]
+        cast = {option.strip().lower() for option in cast_options}
+        if len(cast) == 1 and len(cast_options) > 1:
+            outcome = (
+                "All participants who voted ended on the same option: "
+                f"{cast_options[0]}."
+            )
+        elif voting_result.winning_option:
+            outcome = (
+                f"Majority outcome: {voting_result.winning_option}; "
+                "final votes are split."
+            )
+        else:
+            outcome = "Final votes are split with no winning option."
+        lines.append(outcome)
+
+        tally = ", ".join(f"{k}: {v}" for k, v in voting_result.final_tally.items())
+        lines.append(f"Votes across all rounds: {tally}")
+        return "\n".join(lines)
+
+    def _create_summary_prompt(self, debate_text: str, vote_text: str = "") -> str:
         """
         Create prompt for summary generation.
 
         Args:
             debate_text: Formatted debate text
+            vote_text: Formatted structured vote outcome (empty when no votes)
 
         Returns:
             Prompt for AI model
         """
+        if vote_text:
+            vote_section = f"""
+--- Structured vote outcome (authoritative) ---
+{vote_text}
+"""
+            consensus_instructions = """[A 1-2 sentence statement of the overall consensus.
+Base this on the participants' FINAL votes in the structured vote outcome above:
+if every participant who voted ended on the same option, consensus WAS reached, so
+state it, even if they disagreed in earlier rounds. Only state "No clear consensus
+reached" when the final votes are split, and then briefly explain the divide.]"""
+            disagreement_note = (
+                "[List any significant points of disagreement, or state \"None\" if all agreed. "
+                "Note when an early disagreement was later resolved.]"
+            )
+        else:
+            vote_section = ""
+            consensus_instructions = """[A 1-2 sentence statement of the overall consensus, if one was reached.
+If no consensus, state "No clear consensus reached" and briefly explain the divide.]"""
+            disagreement_note = (
+                "[List any significant points of disagreement, or state \"None\" if all agreed]"
+            )
+
         return f"""Analyze the following AI deliberation and provide a structured summary.
 
 {debate_text}
-
+{vote_section}
 Please provide your analysis in the following format:
 
 CONSENSUS:
-[A 1-2 sentence statement of the overall consensus, if one was reached.
-If no consensus, state "No clear consensus reached" and briefly explain the divide.]
+{consensus_instructions}
 
 KEY AGREEMENTS:
 - [Agreement 1]
@@ -115,7 +193,7 @@ KEY AGREEMENTS:
 KEY DISAGREEMENTS:
 - [Disagreement 1]
 - [Disagreement 2]
-[List any significant points of disagreement, or state "None" if all agreed]
+{disagreement_note}
 
 FINAL RECOMMENDATION:
 [1-3 sentences providing the best path forward based on the deliberation]

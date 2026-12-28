@@ -1291,6 +1291,10 @@ TOOL_REQUEST: {"name": "search_code", "arguments": {"pattern": "class.*Adapter",
         )
         actual_rounds_completed = round_num if is_early_stop else rounds_to_execute
 
+        # Aggregate voting results if any votes were cast. Done before the
+        # summary so the summarizer can base its consensus statement on them.
+        voting_result = self._aggregate_votes(all_responses)
+
         # Generate AI-powered summary with fallback chain
         summary = None
         if self.summarizer_chain:
@@ -1301,7 +1305,9 @@ TOOL_REQUEST: {"name": "search_code", "arguments": {"pattern": "class.*Adapter",
                     logger.info(f"Attempting summary generation with {display_name}...")
                     summarizer = DeliberationSummarizer(adapter, model_name)
                     summary = await summarizer.generate_summary(
-                        question=request.question, responses=all_responses
+                        question=request.question,
+                        responses=all_responses,
+                        voting_result=voting_result,
                     )
                     logger.info(f"Summary generation completed successfully with {display_name}")
                     break
@@ -1320,8 +1326,6 @@ TOOL_REQUEST: {"name": "search_code", "arguments": {"pattern": "class.*Adapter",
                 final_recommendation="Please review the full debate below.",
             )
 
-        # Aggregate voting results if any votes were cast
-        voting_result = self._aggregate_votes(all_responses)
         if voting_result:
             logger.info(
                 f"Voting results: {voting_result.final_tally} "
